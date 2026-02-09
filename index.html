@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Partículas Interativas 3D</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; color: white; font-family: sans-serif; }
+        canvas { display: block; position: absolute; top: 0; left: 0; z-index: 1; }
+        #ui {
+            position: absolute; top: 20px; width: 100%; text-align: center;
+            z-index: 10; pointer-events: none; text-shadow: 0 0 8px #00ffff;
+        }
+        #webcam { transform: scaleX(-1); position: absolute; bottom: 10px; right: 10px; 
+                  width: 120px; height: 90px; border: 2px solid #00ffff; border-radius: 8px; z-index: 5; }
+        .loading-screen { position: fixed; top: 0; left: 0; width: 100%; height: 100%; 
+                          background: #000; display: flex; justify-content: center; 
+                          align-items: center; z-index: 100; transition: opacity 0.5s; }
+    </style>
+</head>
+<body>
+
+    <div id="loading" class="loading-screen">Carregando Câmera e 3D...</div>
+
+    <div id="ui">
+        <h1 id="status">Aguardando Mão...</h1>
+        <p>Aproxime a mão da câmera</p>
+    </div>
+
+    <video id="webcam" autoplay playsinline></video>
+
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <script>
+        // --- CONFIGURAÇÃO THREE.JS ---
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        document.body.appendChild(renderer.domElement);
+
+        // Criar Partículas (Visual de Nuvem)
+        const particleCount = 10000;
+        const geo = new THREE.BufferGeometry();
+        const posArray = new Float32Array(particleCount * 3);
+        const velocityArray = new Float32Array(particleCount * 3);
+
+        for(let i = 0; i < particleCount * 3; i++) {
+            posArray[i] = (Math.random() - 0.5) * 15;
+            velocityArray[i] = (Math.random() - 0.5) * 0.02;
+        }
+
+        geo.setAttribute('position', new THREE.BufferAttribute(posArray, 3));
+        const mat = new THREE.PointsMaterial({
+            color: 0x00f2ff,
+            size: 0.04,
+            transparent: true,
+            blending: THREE.AdditiveBlending
+        });
+
+        const particleSystem = new THREE.Points(geo, mat);
+        scene.add(particleSystem);
+        camera.position.z = 5;
+
+        // --- LÓGICA DE INTERAÇÃO ---
+        let targetX = 0, targetY = 0, isHandVisible = false, gesture = "none";
+
+        function onResults(results) {
+            document.getElementById('loading').style.opacity = '0';
+            setTimeout(() => document.getElementById('loading').style.display = 'none', 500);
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                isHandVisible = true;
+                const hand = results.multiHandLandmarks[0];
+                
+                // Mapear coordenadas (Invertendo X para espelhamento)
+                targetX = (0.5 - hand[9].x) * 12; 
+                targetY = (0.5 - hand[9].y) * 8;
+
+                // Identificar sinal de PAZ (Dedo 8 e 12 levantados, outros baixos)
+                const isIndexUp = hand[8].y < hand[6].y;
+                const isMiddleUp = hand[12].y < hand[10].y;
+                const isRingDown = hand[16].y > hand[14].y;
+
+                if (isIndexUp && isMiddleUp && isRingDown) {
+                    gesture = "peace";
+                    document.getElementById('status').innerText = "I LOVE YOU ❤️";
+                    document.getElementById('status').style.color = "#ff0077";
+                    mat.color.setHex(0xff0077); // Muda cor das partículas para rosa
+                } else {
+                    gesture = "none";
+                    document.getElementById('status').innerText = "Mão Detectada";
+                    document.getElementById('status').style.color = "#00ffff";
+                    mat.color.setHex(0x00f2ff);
+                }
+            } else {
+                isHandVisible = false;
+                document.getElementById('status').innerText = "Aguardando Mão...";
+            }
+        }
+
+        // --- CONFIGURAÇÃO MEDIAPIPE ---
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7,
+            minTrackingConfidence: 0.7
+        });
+        hands.onResults(onResults);
+
+        const videoElement = document.getElementById('webcam');
+        const cameraUtils = new Camera(videoElement, {
+            onFrame: async () => { await hands.send({image: videoElement}); },
+            width: 640, height: 480
+        });
+        cameraUtils.start();
+
+        // --- LOOP DE ANIMAÇÃO ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const positions = geo.attributes.position.array;
+
+            for (let i = 0; i < particleCount; i++) {
+                const i3 = i * 3;
+
+                // Movimento base (flutuação)
+                positions[i3] += velocityArray[i3];
+                positions[i3+1] += velocityArray[i3+1];
+
+                if (isHandVisible) {
+                    let dx = targetX - positions[i3];
+                    let dy = targetY - positions[i3+1];
+                    let dist = Math.sqrt(dx*dx + dy*dy);
+
+                    // Se fizer o sinal de paz, as partículas orbitam mais rápido
+                    let force = gesture === "peace" ? 0.08 : 0.03;
+
+                    positions[i3] += dx * force;
+                    positions[i3+1] += dy * force;
+                }
+
+                // Limites da tela (faz as partículas voltarem se sumirem)
+                if (Math.abs(positions[i3]) > 10) positions[i3] *= -0.9;
+                if (Math.abs(positions[i3+1]) > 10) positions[i3+1] *= -0.9;
+            }
+
+            geo.attributes.position.needsUpdate = true;
+            particleSystem.rotation.y += 0.001;
+            
+            renderer.render(scene, camera);
+        }
+
+        animate();
+
+        // Ajuste de Janela
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
